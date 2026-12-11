@@ -20,7 +20,7 @@ That is exactly a $kL$-layer transformer whose layers are forced to share weight
 
 So a looped model has the *compute* (depth) of a $kL$-layer model but only the *parameters* of a $k$-layer one.
 
-## 2. How it works (picture)
+## 2. How it works (visualized)
 
 What you build: one block, with a feedback arrow.
 
