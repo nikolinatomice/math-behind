@@ -39,8 +39,6 @@ flowchart LR
     x(["input"]) --> b1["Block θ"] --> b2["Block θ"] --> b3["Block θ"] --> b4["Block θ"] --> y(["output"])
 ```
 
-![overview](looped_transformer_overview.png)
-
 *Both panels are computed by `looped_transformer_demo.py`.*
 
 ## 3. What changes between loops?
