@@ -1,122 +1,328 @@
-"""Create Figure A for the looped-Transformer tutorial.
 
-The figure compares parameter count and estimated forward-pass FLOPs for
-architectures with the same effective depth: k * L = 12.
-
-Notation:
-    k = number of distinct Transformer blocks in the stack
-    L = number of times that stack is repeated
-
-The chart is an analytical comparison; it does not train or run a model.
-"""
-
-import matplotlib
-matplotlib.use("Agg")  # Allow saving the figure without opening a window.
+import torch
+import torch.nn as nn
 import matplotlib.pyplot as plt
-from pathlib import Path
 
 
-# ----------------------------------------------------------------------------
-# 1. Define the reference Transformer block and its computational cost
-# ----------------------------------------------------------------------------
-def parameters_per_block(d_model):
-    """Count parameters in the pre-norm block used in the tutorial.
+# ---------------------------------------------------------
+# Transformer block
+# ---------------------------------------------------------
 
-    Attention projections (Q, K, V, output): 4 * d_model^2
-    MLP (d -> 4d -> d, including biases):     8 * d_model^2 + 5d
-    Two LayerNorms (scale and bias):           4d
-    Total:                                    12d^2 + 9d
+class AttentionMatmuls(nn.Module):
+    """Multi-head attention matrix multiplications."""
+
+    def forward(self, q, k, v):
+        # q, k, v: (batch, heads, seq_len, head_dim)
+        scores = torch.matmul(q, k.transpose(-2, -1))
+        weights = torch.softmax(
+            scores / (q.shape[-1] ** 0.5), dim=-1
+        )
+        return torch.matmul(weights, v)
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model, n_heads):
+        super().__init__()
+
+        assert d_model % n_heads == 0
+
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+
+        self.norm1 = nn.LayerNorm(d_model)
+
+        self.qkv = nn.Linear(d_model, 3 * d_model)
+        self.attention = AttentionMatmuls()
+        self.proj = nn.Linear(d_model, d_model)
+
+        self.norm2 = nn.LayerNorm(d_model)
+        self.mlp = nn.Sequential(
+            nn.Linear(d_model, 4 * d_model),
+            nn.GELU(),
+            nn.Linear(4 * d_model, d_model)
+        )
+
+    def forward(self, x):
+        batch, seq_len, _ = x.shape
+
+        # Attention
+        normalized = self.norm1(x)
+
+        qkv = self.qkv(normalized)
+        q, k, v = qkv.chunk(3, dim=-1)
+
+        def split_heads(t):
+            return t.view(
+                batch, seq_len, self.n_heads, self.head_dim
+            ).transpose(1, 2)
+
+        q = split_heads(q)
+        k = split_heads(k)
+        v = split_heads(v)
+
+        attended = self.attention(q, k, v)
+
+        attended = attended.transpose(1, 2).contiguous()
+        attended = attended.view(batch, seq_len, self.d_model)
+
+        x = x + self.proj(attended)
+
+        # MLP
+        x = x + self.mlp(self.norm2(x))
+
+        return x
+
+
+# ---------------------------------------------------------
+# Three architectures
+# ---------------------------------------------------------
+
+class SmallTransformer(nn.Module):
+    """k unique blocks, executed once."""
+
+    def __init__(self, k, d_model, n_heads):
+        super().__init__()
+
+        self.blocks = nn.ModuleList([
+            TransformerBlock(d_model, n_heads)
+            for _ in range(k)
+        ])
+
+    def forward(self, x):
+        for block in self.blocks:
+            x = block(x)
+        return x
+
+
+class LoopedTransformer(nn.Module):
+    """k unique blocks, reused L times."""
+
+    def __init__(self, k, L, d_model, n_heads):
+        super().__init__()
+
+        self.L = L
+
+        self.blocks = nn.ModuleList([
+            TransformerBlock(d_model, n_heads)
+            for _ in range(k)
+        ])
+
+    def forward(self, x):
+        for _ in range(self.L):
+            for block in self.blocks:
+                x = block(x)
+        return x
+
+
+class LargeTransformer(nn.Module):
+    """k * L independent blocks."""
+
+    def __init__(self, k, L, d_model, n_heads):
+        super().__init__()
+
+        self.blocks = nn.ModuleList([
+            TransformerBlock(d_model, n_heads)
+            for _ in range(k * L)
+        ])
+
+    def forward(self, x):
+        for block in self.blocks:
+            x = block(x)
+        return x
+
+
+# ---------------------------------------------------------
+# Parameter counting
+# ---------------------------------------------------------
+
+def count_parameters(model):
+    return sum(
+        p.numel()
+        for p in model.parameters()
+        if p.requires_grad
+    )
+
+
+# ---------------------------------------------------------
+# FLOPs counting
+# ---------------------------------------------------------
+
+def count_forward_flops(model, x):
     """
-    return 12 * d_model**2 + 9 * d_model
+    Estimate dominant forward FLOPs.
+
+    Counts:
+      - Linear layers: 2 * input_elements * output_features
+      - Attention matrix multiplications:
+        4 * batch * heads * seq_len^2 * head_dim
+
+    Excludes:
+      - LayerNorm
+      - Softmax
+      - GELU
+      - Residual additions
+      - Other elementwise operations
+
+    Hooks are called every time a module executes.
+    Therefore, shared blocks in the looped model are
+    counted repeatedly.
+    """
+
+    total_flops = 0
+    handles = []
+
+    def linear_hook(module, inputs, output):
+        nonlocal total_flops
+
+        input_tensor = inputs[0]
+
+        total_flops += (
+            2 * input_tensor.numel() * module.out_features
+        )
+
+    def attention_hook(module, inputs, output):
+        nonlocal total_flops
+
+        q, k, v = inputs
+
+        batch, heads, seq_len, head_dim = q.shape
+
+        # QK^T and attention_weights @ V
+        total_flops += (
+            4 * batch * heads * seq_len * seq_len * head_dim
+        )
+
+    for module in model.modules():
+        if isinstance(module, nn.Linear):
+            handles.append(
+                module.register_forward_hook(linear_hook)
+            )
+
+        elif isinstance(module, AttentionMatmuls):
+            handles.append(
+                module.register_forward_hook(attention_hook)
+            )
+
+    model.eval()
+
+    with torch.no_grad():
+        model(x)
+
+    for handle in handles:
+        handle.remove()
+
+    return total_flops
 
 
-def flops_per_block(n_tokens, d_model):
-    """Estimate forward FLOPs; one multiply-add is counted as 2 FLOPs."""
-    # Linear projections and MLP: 24 * n * d^2
-    # Attention score and value products: 4 * n^2 * d
-    return 24 * n_tokens * d_model**2 + 4 * n_tokens**2 * d_model
+# ---------------------------------------------------------
+# Main
+# ---------------------------------------------------------
 
-
-# ----------------------------------------------------------------------------
-# 2. Compare architectures with the same effective depth
-# ----------------------------------------------------------------------------
 def main():
-    # Keep these dimensions small and explicit: they set the scale of the demo,
-    # but the relative comparison is driven by k and L.
+
+    # Model configuration
     d_model = 64
-    n_tokens = 32
-    target_depth = 12
+    n_heads = 4
 
-    # One block is the reference unit for both bars in the figure.
-    one_block_params = parameters_per_block(d_model)
-    one_block_flops = flops_per_block(n_tokens, d_model)
+    k = 2       # Number of unique blocks
+    L = 4       # Number of loops
 
-    # Each pair (k, L) has the same total number of block applications:
-    # k distinct blocks, with the complete stack repeated L times.
-    # Therefore every configuration has effective depth k * L = 12.
-    configurations = [
-        (12, 1),  # 12 different blocks, used once each
-        (6, 2),   # 6 different blocks, stack repeated twice
-        (4, 3),   # 4 different blocks, stack repeated three times
-        (3, 4),   # 3 different blocks, stack repeated four times
-        (2, 6),   # 2 different blocks, stack repeated six times
-        (1, 12),  # 1 block, reused twelve times (fully looped)
+    batch_size = 1
+    seq_len = 128
+
+    torch.manual_seed(42)
+
+    # Same input dimensions for all models
+    x = torch.randn(batch_size, seq_len, d_model)
+
+    # Instantiate models
+    small = SmallTransformer(k, d_model, n_heads)
+    looped = LoopedTransformer(k, L, d_model, n_heads)
+    large = LargeTransformer(k, L, d_model, n_heads)
+
+    models = {
+        "Small": small,
+        "Looped": looped,
+        "Large": large
+    }
+
+    # Measure parameters and FLOPs
+    results = {}
+
+    for name, model in models.items():
+        params = count_parameters(model)
+        flops = count_forward_flops(model, x)
+
+        results[name] = {
+            "parameters": params,
+            "flops": flops
+        }
+
+        print(
+            f"{name:8s} | "
+            f"Parameters: {params:>10,} | "
+            f"FLOPs: {flops:>15,}"
+        )
+
+    # -----------------------------------------------------
+    # Plot
+    # -----------------------------------------------------
+
+    names = list(results.keys())
+
+    params = [
+        results[name]["parameters"] / 1e6
+        for name in names
     ]
 
-    labels = []
-    parameter_multiples = []
-    flop_multiples = []
+    flops = [
+        results[name]["flops"] / 1e9
+        for name in names
+    ]
 
-    # Calculate the cost of each architecture relative to one Transformer block.
-    for k, L in configurations:
-        assert k * L == target_depth
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
 
-        # Only k distinct blocks need to be stored: repeated loops share weights.
-        total_params = k * one_block_params
+    # Parameter comparison
+    bars = axes[0].bar(names, params)
+    axes[0].set_title("Trainable Parameters")
+    axes[0].set_ylabel("Parameters (millions)")
+    axes[0].grid(axis="y", alpha=0.25)
+    axes[0].set_axisbelow(True)
 
-        # The model performs k block computations on each of L repetitions.
-        total_flops = k * L * one_block_flops
+    for bar, value in zip(bars, params):
+        axes[0].text(
+            bar.get_x() + bar.get_width() / 2,
+            bar.get_height(),
+            f"{value:.3f}M",
+            ha="center",
+            va="bottom"
+        )
 
-        labels.append(f"({k} x {L})")
-        parameter_multiples.append(total_params / one_block_params)
-        flop_multiples.append(total_flops / one_block_flops)
+    # FLOPs comparison
+    bars = axes[1].bar(names, flops)
+    axes[1].set_title("Forward-Pass Computation")
+    axes[1].set_ylabel("FLOPs (billions)")
+    axes[1].grid(axis="y", alpha=0.25)
+    axes[1].set_axisbelow(True)
 
-    # ----------------------------------------------------------------------------
-    # 3. Plot parameter count and compute side by side
-    # ----------------------------------------------------------------------------
-    positions = list(range(len(configurations)))
-    bar_width = 0.36
+    for bar, value in zip(bars, flops):
+        axes[1].text(
+            bar.get_x() + bar.get_width() / 2,
+            bar.get_height(),
+            f"{value:.3f}G",
+            ha="center",
+            va="bottom"
+        )
 
-    fig, ax = plt.subplots(figsize=(9, 4.8))
-
-    # The two bars show how many single-block units each architecture requires.
-    ax.bar(
-        [p - bar_width / 2 for p in positions],
-        parameter_multiples,
-        width=bar_width,
-        label="Unique parameters",
+    fig.suptitle(
+        f"Small vs. Looped vs. Large Transformer "
+        f"(k={k}, L={L})"
     )
-    ax.bar(
-        [p + bar_width / 2 for p in positions],
-        flop_multiples,
-        width=bar_width,
-        label="Forward FLOPs",
-    )
 
-    ax.set_xticks(positions)
-    ax.set_xticklabels(labels)
-    ax.set_xlabel("Architecture (k distinct blocks x L repetitions)")
-    ax.set_ylabel("Multiples of a single Transformer block")
-    ax.set_title("Same effective depth (k x L = 12), different parameter cost")
-    ax.set_ylim(0, target_depth + 2)
-    ax.grid(axis="y", alpha=0.25)
-    ax.set_axisbelow(True)
-    ax.legend()
-
-    fig.tight_layout()
-    output_path = Path(__file__).resolve().parent / "looped_transformer_figure_a.png"
-    fig.savefig(output_path, dpi=180)
-    print(f"Saved figure: {output_path}")
+    plt.tight_layout()
+    plt.savefig("transformer_comparison.png", dpi=200)
+    plt.show()
 
 
 if __name__ == "__main__":
