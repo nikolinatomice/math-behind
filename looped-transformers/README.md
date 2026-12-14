@@ -10,7 +10,7 @@ It has been widely observed that the deeper the AI model, the more powerful its 
 
 Simply, if there is a regular transformer model with 12 layers, we can imagine it as a model with 12 sets of weights. A looped transformer, on the other hand, has **one** set of weights and runs it 12 times.
 
-The paper writes **(k ⊗ L)** for *a k-layer block, looped L times*. If $f$ is the k-layer block:
+Notation is the following: **(k ⊗ L)** for *a k-layer block, looped L times*. If $f$ is the k-layer block:
 
 $$
 f^{(L)}(x) \;=\; \underbrace{f \circ f \circ \cdots \circ f}_{L \text{ times}}(x)
@@ -54,19 +54,21 @@ If the weights never change, what is the model doing on each loop? The input is 
 | Transformer weights | Unchanged |
 | Number of parameters | Unchanged |
 
-Loop 1 reads the embedded tokens. Loop 2 reads what loop 1 produced, so it computes new Q, K, V, attention scores and MLP activations with the *same* weights. The script measures every row of this table in section 3 of its output, and refuses to print it if any row is false.
+Loop 1 reads the embedded tokens. Loop 2 reads what loop 1 produced, so it computes new Q, K, V, attention scores and MLP activations with the *same* weights. 
 
 ## 4. Why does it work?
 
-**Idea 1: many reasoning problems need depth more than parameters.** Reasoning is often "do a small step, then do the same kind of step on the result": adding a long list of numbers, following a chain of pointers, evaluating a chain of arithmetic. The step is small; what matters is how many times you can apply it. A looped block is exactly "one small step, repeated". For problems like these, twelve *different* layers may just end up doing twelve copies of the same step.
+**Idea 1: Some problems require more steps, not more unique weights.** Think about following a chain of pointers: A points to B, B points to C, and C points to D. At every step, you perform the same operation: look up where the current pointer leads. You don't need a completely different operation for every link; you just need to repeat the same one. A looped Transformer does something similar: it reuses the same weights to process the representation again and again, allowing the model to perform more computational steps without adding more parameters.
 
-**Idea 2: repeating a step compounds.** Try it in the demo (section 4 of the output below): one lookup step applied again and again follows a chain, and the step never gets bigger. The demo also shows a "doubling" trick, where applying the same operation to its own result covers 2, 4, 8, 16, 32 hops in 1, 2, 3, 4, 5 loops (right panel of the figure). It is a toy illustration of how loops can compound, not a claim about what a trained network learns.
+**Idea 2: Each step can build on the previous one.** Repeating an operation doesn't just mean doing the same amount of work over and over. The result of one step becomes the input to the next, so the computation can build on itself. For example, imagine an operation that follows two links at once. Applying it repeatedly can cover 2, 4, 8, 16, and then 32 links. This is the *doubling trick*. It illustrates how repeated operations can compound, although it doesn't mean a trained Transformer will automatically learn this strategy.
 
 **Idea 3: each loop is a "latent thought".** In chain-of-thought (CoT) a model writes a thought token, reads it back, and thinks again. A loop is similar: the hidden state goes back in and gets refined, but the intermediate "thoughts" stay in hidden states instead of being written out as text.
 
 
+## 5. Short demo
+The demo builds three actual PyTorch Transformer architectures: a small model with k blocks, a looped model that reuses those same k blocks L times, and a large model with k × L independent blocks. It counts each model’s trainable parameters and estimates its forward-pass FLOPs from the dominant matrix multiplications. Finally, it plots both metrics to illustrate the trade-off between parameter efficiency and computational cost.
 
-## 8. Cite
+## Cite
 
 ```bibtex
 @inproceedings{saunshi2025reasoning,
