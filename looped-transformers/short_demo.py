@@ -322,7 +322,7 @@ def main():
 
     plt.tight_layout()
     plt.savefig("transformer_comparison.png", dpi=200)
-    plt.show()
+    # plt.show()
 
 
 if __name__ == "__main__":
