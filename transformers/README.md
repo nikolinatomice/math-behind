@@ -1,6 +1,5 @@
 # Transformer: the simple version
 
-> **Paper:** Vaswani, Shazeer, Parmar, Uszkoreit, Jones, Gomez, Kaiser, Polosukhin. *Attention Is All You Need.* NeurIPS 2017. [arXiv:1706.03762](https://arxiv.org/abs/1706.03762)
 
 A Transformer looks complicated until you notice how little it is made of. Every token is a vector. A **block** lets the vectors talk to each other (attention), then lets each vector think on its own (MLP). Stack a few blocks, put a prediction layer on top, and you have a language model.
 
@@ -91,7 +90,7 @@ flowchart LR
     x(["x"]) --> n1["LayerNorm"] --> a["Attention"] --> p1(("+"))
     x --> p1
     p1 --> n2["LayerNorm"] --> m["MLP"] --> p2(("+"))
-    p1 --> p2
+    p1 --> p2s
     p2 --> y(["x out"])
 ```
 
@@ -134,90 +133,3 @@ $$
 $$
 
 It is small when the model puts high probability on the token that actually came next. To **generate** text, sample a token from the last position's distribution, append it to the input, and repeat.
-
-## 6. Short demo
-
-`short_demo.py` builds a tiny Transformer from the pieces above (one head, 2 blocks, $d = 16$, the sentence "the cat sat on the mat") and looks inside it in three steps. The weights are random and untrained, so the numbers carry no meaning yet; what carries over is the structure. Your numbers may differ slightly across PyTorch versions.
-
-```bash
-pip install torch matplotlib
-python short_demo.py        # prints the output below, saves causal_attention.png
-```
-
-**Part 1: a tiny causal attention matrix.** Block 1's attention weights, one row per token:
-
-```
-          the    cat    sat     on    the    mat
-  the   1.000  0.000  0.000  0.000  0.000  0.000
-  cat   0.540  0.460  0.000  0.000  0.000  0.000
-  sat   0.466  0.154  0.380  0.000  0.000  0.000
-   on   0.165  0.376  0.166  0.293  0.000  0.000
-  the   0.157  0.189  0.228  0.225  0.202  0.000
-  mat   0.124  0.221  0.211  0.174  0.130  0.139
-```
-
-The upper triangle is exactly zero, and every row sums to 1. (The demo also prints the scores *before* the softmax, where the masked entries show up as `-inf`.)
-
-**Part 2: what one block does to the vectors.** The demo rebuilds the block step by step and checks that the output is exactly *input + attention update + MLP update*:
-
-```
- token    |in|  |attn|   |mlp|   |out|  cos(in,out)
-   the    5.47    1.48    0.61    5.45        0.939
-   cat    4.76    0.92    0.69    4.95        0.978
-   sat    6.12    0.83    0.64    6.54        0.989
-    on    4.81    0.80    0.97    4.99        0.952
-   the    6.04    0.77    0.64    5.73        0.982
-   mat    5.58    0.77    0.98    6.19        0.975
-```
-
-Each sublayer adds an edit that is a fraction of the size of the vector it edits (roughly 10–30% here), so the output stays close to the input (cosine 0.94–0.99). That is the residual connection at work.
-
-Then a small experiment: the sentence contains "the" twice. With the position vectors removed, both start as the *identical* vector. After one block they are no longer the same:
-
-```
-  distance before the block: 0.000
-  distance after the block:  0.863
-```
-
-The first "the" only saw itself. The second one also saw "the cat sat on". Attention is the only component that lets one token's vector depend on another's, so it is the only thing that can make this happen.
-
-**Part 3: the whole model.** Token ids go in, logits come out, and the targets are the inputs shifted by one:
-
-```
-ids    (1, 6)  ->  logits (1, 6, 5)
-inputs : the cat sat on the
-targets: cat sat on the mat
-
-Parameters per block: 3,280   (12 * d_model^2 = 3,072, plus biases and LayerNorm)
-```
-
-## 7. What's next
-
-- **Multi-head attention:** run several smaller attentions in parallel, each free to look for a different kind of relationship.
-- **Training:** the loss above, a few lines of optimizer code, and a model that finally learns something.
-
-And if you have read the [looped transformer](../looped-transformers) tutorial: the only difference between the two models is one loop in `forward`.
-
-```python
-# Transformer: N different blocks, each used once
-for block in self.blocks:
-    x = block(x)
-
-# Looped transformer: k blocks, reused L times
-for _ in range(L):
-    for block in self.blocks:
-        x = block(x)
-```
-
-## Cite
-
-```bibtex
-@inproceedings{vaswani2017attention,
-  title     = {Attention Is All You Need},
-  author    = {Vaswani, Ashish and Shazeer, Noam and Parmar, Niki and Uszkoreit, Jakob and Jones, Llion and Gomez, Aidan N. and Kaiser, {\L}ukasz and Polosukhin, Illia},
-  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
-  year      = {2017},
-  eprint    = {1706.03762},
-  archivePrefix = {arXiv}
-}
-```
