@@ -45,7 +45,7 @@ Every token plays three roles, and each role gets its own learned projection of 
 Put all tokens as rows of a matrix $X$ and you get $Q = XW_Q$, $K = XW_K$, $V = XW_V$. Then:
 
 1. $QK^\top$ is a $T \times T$ matrix of scores. Entry $(i, j)$ is $q_i \cdot k_j$: how well token $i$'s query matches token $j$'s key.
-2. Divide by $\sqrt{d_k}$ (explained below).
+2. Divide by $\sqrt{d_k}$ (explained below); where \(d_k\) is the dimension of the key vector (and query vector).
 3. Softmax each row, so the scores become positive weights that sum to 1.
 4. Multiply by $V$. Each output is a weighted average of the value vectors.
 
