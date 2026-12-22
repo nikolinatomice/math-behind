@@ -119,17 +119,18 @@ $$
 
 ## 5. From block to language model
 
-The block works on vectors, so we need a way in and a way out.
+A block takes vectors in and gives vectors out. To build a language model, we need the follwoing:
 
 1. **Token embedding.** A lookup table of shape $V \times d$ turns each token id into a vector.
-2. **Positional embedding.** Attention cannot tell order, so we add a second lookup table indexed by position: $h^{(0)}_i = E[x_i] + P[i]$. We use learned positions, as GPT-2 does. The original paper used fixed sinusoids, and many modern models use rotary embeddings instead.
-3. **Stack $N$ blocks.** $h^{(\ell)} = \text{Block}_\ell\big(h^{(\ell-1)}\big)$.
-4. **Final norm and head.** Normalize once more, then a linear layer maps each vector from $d$ to $V$ logits. A softmax gives $p(\text{next token})$.
+2. **Positional embedding.** Attention has no sense of word order, so we add a learned vector for each position: $h_i^{(0)} = E[x_i] + P[i]$.
+3. **Transformer blocks.** Pass the vectors through $N$ blocks, each one refining them.
+4. **Prediction head.** Apply a final LayerNorm and a linear layer that maps each vector from $d$ to $V$ logits. Softmax turns them into probabilities for the next token.
 
-**Training** is next-token prediction. Shift the sequence by one: the inputs are $x_1,\dots,x_{T-1}$ and the targets are $x_2,\dots,x_T$. The loss is the average cross-entropy:
+**Training.** Shift the sentence by one token and use it as the target:
 
-$$
-\mathcal{L} \;=\; -\frac{1}{T-1}\sum_{i=1}^{T-1} \log p_\theta\big(x_{i+1} \,\big|\, x_1,\dots,x_i\big)
-$$
+- Input: `the cat sat on the`
+- Target: `cat sat on the mat`
 
-It is small when the model puts high probability on the token that actually came next. To **generate** text, sample a token from the last position's distribution, append it to the input, and repeat.
+We use cross-entropy loss to measure how well the model predicts the next token.
+
+**Generation.** Take the prediction at the last position, sample a token, append it to the input, and repeat.
