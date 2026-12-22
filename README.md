@@ -12,4 +12,5 @@ The goal is to make AI concepts easier to understand by breaking them down into 
 
 ## Content
 
+- [Transformers](https://github.com/nikolinatomice/math-behind/tree/main/transformers)
 - [Looped Transformers](https://github.com/nikolinatomice/math-behind/tree/main/looped-transformers)
